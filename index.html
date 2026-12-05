@@ -336,8 +336,12 @@ const bp = (d, f) => S.sound && beep(d, f);
 const doRing = () => { if (S.sound) ring(S.bell); if (S.vib) vib(); };
 
 /* ---------- 1. 스톱워치 ---------- */
+/* 앱을 나갔다 와도 시간이 이어지도록: 시작한 '시각'(Date.now)을 저장하고, 돌아오면 지금 시각에서 계산한다 */
+const SWKEY = 'multitimer.sw.v1';
 let sw = { run: false, base: 0, acc: 0, laps: [], lastLap: 0 }, swRaf = 0;
-const swNow = () => sw.acc + (sw.run ? performance.now() - sw.base : 0);
+try { const o = JSON.parse(localStorage.getItem(SWKEY)); if (o && Array.isArray(o.laps)) sw = Object.assign(sw, o); } catch (e) {}
+const swSave = () => { try { localStorage.setItem(SWKEY, JSON.stringify(sw)); } catch (e) {} };
+const swNow = () => sw.acc + (sw.run ? Date.now() - sw.base : 0);
 const fmtSw = ms => { const t = Math.floor(ms / 10), c = t % 100, s = Math.floor(t / 100); return `${mmss(s).replace(/^(\d+:\d+).*/, '$1')}`.replace(/^/, '') + '.' + pad(c); };
 const plain = ms => { const t = Math.floor(ms / 10); return pad(Math.floor(t / 6000)) + ':' + pad(Math.floor(t / 100) % 60) + '.' + pad(t % 100); };
 function swFmtParts(ms) { const t = Math.floor(ms / 10), s = Math.floor(t / 100); return pad(Math.floor(s / 3600)) + ':' + pad(Math.floor(s / 60) % 60) + ':' + pad(s % 60) + '<small>.' + pad(t % 100) + '</small>'; }
@@ -354,11 +358,11 @@ function swPaint() {
 }
 $('swGo').onclick = () => {
   if (sw.run) { sw.acc = swNow(); sw.run = false; cancelAnimationFrame(swRaf); wakeLock(false); }
-  else { sw.base = performance.now(); sw.run = true; wakeLock(true); swPaint(); }
-  $('swGo').textContent = sw.run ? '정지' : '계속'; $('swGo').className = 'cb go' + (sw.run ? ' going' : ''); $('swLap').disabled = !sw.run; swPaint();
+  else { sw.base = Date.now(); sw.run = true; wakeLock(true); swPaint(); }
+  swSave(); $('swGo').textContent = sw.run ? '정지' : '계속'; $('swGo').className = 'cb go' + (sw.run ? ' going' : ''); $('swLap').disabled = !sw.run; swPaint();
 };
-$('swLap').onclick = () => { const n = swNow(); sw.laps.unshift({ lap: n - sw.lastLap, total: n }); sw.lastLap = n; renderLaps(); };
-$('swReset').onclick = () => { sw = { run: false, base: 0, acc: 0, laps: [], lastLap: 0 }; cancelAnimationFrame(swRaf); wakeLock(false); $('swGo').textContent = '시작'; $('swGo').className = 'cb go'; $('swLap').disabled = true; renderLaps(); swPaint(); };
+$('swLap').onclick = () => { const n = swNow(); sw.laps.unshift({ lap: n - sw.lastLap, total: n }); sw.lastLap = n; swSave(); renderLaps(); };
+$('swReset').onclick = () => { sw = { run: false, base: 0, acc: 0, laps: [], lastLap: 0 }; cancelAnimationFrame(swRaf); wakeLock(false); swSave(); $('swGo').textContent = '시작'; $('swGo').className = 'cb go'; $('swLap').disabled = true; renderLaps(); swPaint(); };
 function renderLaps() {
   const L = sw.laps;
   $('swLapsCard').hidden = $('swStat').hidden = !L.length;
@@ -373,6 +377,15 @@ function renderLaps() {
     return `<div class="lap"><span class="n">LAP ${pad(L.length - i)}</span>${badge}<span class="sp">${dd}</span><b>${plain(l.lap)}</b></div>`;
   }).join('');
 }
+
+/* 저장된 스톱워치 상태를 화면에 반영(페이지를 다시 열었을 때) */
+function swSync() {
+  $('swGo').textContent = sw.run ? '정지' : sw.acc > 0 ? '계속' : '시작';
+  $('swGo').className = 'cb go' + (sw.run ? ' going' : '');
+  $('swLap').disabled = !sw.run; renderLaps(); cancelAnimationFrame(swRaf); swPaint();
+  if (sw.run) wakeLock(true);
+}
+swSync();
 
 /* ---------- 2. 타이머 ---------- */
 const QUICK = [60, 180, 300, 600, 900, 1800];
@@ -468,6 +481,8 @@ $('fSave').onclick = () => {
 
 /* ---------- 실행 엔진 (타이머·프리셋 공용) ---------- */
 let R = null;
+const RUNKEY = 'multitimer.run.v1';
+const runSave = () => { try { if (R) localStorage.setItem(RUNKEY, JSON.stringify(R)); else localStorage.removeItem(RUNKEY); } catch (e) {} };
 const ticker = new Worker(URL.createObjectURL(new Blob(['setInterval(()=>postMessage(0),100)'])));
 ticker.onmessage = () => R && runTick();
 const CIRC = 2 * Math.PI * 54; $('rFg').style.strokeDasharray = CIRC;
@@ -479,15 +494,18 @@ function openRun(name, phases, sets, src) {
   R = { name, phases, sets, i: 0, paused: false, done: false, left: 0, endAt: 0, lastBeep: -1, t0: Date.now() };
   begin(0); $('run').classList.add('show'); runTick();
 }
-function begin(i) { R.i = i; R.endAt = Date.now() + R.phases[i].sec * 1000; R.lastBeep = -1; }
+function begin(i, at) { R.i = i; R.endAt = (at || Date.now()) + R.phases[i].sec * 1000; R.lastBeep = -1; runSave(); }
 const leftSec = () => R.paused ? R.left : Math.max(0, (R.endAt - Date.now()) / 1000);
 function runTick() {
   if (R.done) return paintRun();
-  const l = leftSec();
   if (!R.paused) {
-    const c = Math.ceil(l);
-    if (c <= 3 && c >= 1 && c !== R.lastBeep && (R.phases[R.i].sec > 5 || R.phases[R.i].pre)) { R.lastBeep = c; bp(.1, 700); }
-    if (l <= 0) { if (R.i + 1 < R.phases.length) { bp(.25, 988); if (S.vib) try { navigator.vibrate && navigator.vibrate(200); } catch (e) {} begin(R.i + 1); } else return finish(); }
+    /* 앱을 벗어난 사이 지나간 구간은 '앞 구간이 끝난 시각'부터 이어서 계산해 따라잡는다 */
+    let adv = false;
+    while (leftSec() <= 0 && R.i + 1 < R.phases.length) { begin(R.i + 1, R.endAt); adv = true; }
+    if (leftSec() <= 0) return finish();
+    if (adv) { bp(.25, 988); if (S.vib) try { navigator.vibrate && navigator.vibrate(200); } catch (e) {} }
+    const ph = R.phases[R.i], c = Math.ceil(leftSec());
+    if (c <= 3 && c >= 1 && c !== R.lastBeep && (ph.sec > 5 || ph.pre)) { R.lastBeep = c; bp(.1, 700); }
   }
   paintRun();
 }
@@ -506,25 +524,46 @@ function paintRun() {
   const endT = new Date(Date.now() + remain * 1000);
   $('rEnd').textContent = R.done ? '' : R.paused ? '일시정지 중' : '종료 예정 ' + pad(endT.getHours()) + ':' + pad(endT.getMinutes());
   $('rAdd').hidden = R.done || ph.pre;
-  $('rNext').textContent = R.done ? '수고하셨습니다' : nx ? `다음: ${nx.label} ${mmss(nx.sec)}` : '마지막 구간';
+  $('rNext').textContent = R.done ? (R.late ? '앱을 벗어난 사이 끝났어요' : '수고하셨습니다') : nx ? `다음: ${nx.label} ${mmss(nx.sec)}` : '마지막 구간';
   $('rFg').style.strokeDashoffset = CIRC * (1 - (R.done ? 0 : l / ph.sec));
   $('rPause').textContent = R.paused ? '계속' : '일시정지';
   $('rPause').hidden = $('rSkip').hidden = R.done; $('rStop').textContent = R.done ? '닫기' : '종료';
   $('run').classList.toggle('end', R.done);
 }
 function finish() {
-  R.done = true; doRing();
-  S.hist.unshift({ name: R.name, sec: R.phases.filter(p => !p.pre).reduce((a, p) => a + p.sec, 0), at: Date.now() }); S.hist = S.hist.slice(0, 300); save();
-  paintRun();
+  R.late = Date.now() - R.endAt > 3000; R.done = true; R.doneAt = Date.now(); doRing();
+  if (!R.counted) { R.counted = true; S.hist.unshift({ name: R.name, sec: R.phases.filter(p => !p.pre).reduce((a, p) => a + p.sec, 0), at: Date.now() }); S.hist = S.hist.slice(0, 300); save(); }
+  runSave(); paintRun();
 }
-$('rPause').onclick = () => { if (R.paused) { R.endAt = Date.now() + R.left * 1000; R.paused = false; } else { R.left = leftSec(); R.paused = true; } paintRun(); };
+$('rPause').onclick = () => { if (R.paused) { R.endAt = Date.now() + R.left * 1000; R.paused = false; } else { R.left = leftSec(); R.paused = true; } runSave(); paintRun(); };
 $('rSkip').onclick = () => { if (R.i + 1 < R.phases.length) begin(R.i + 1); else finish(); paintRun(); };
 $('rAdd').onclick = e => {
   const b = e.target.closest('[data-add]'); if (!b || !R || R.done) return;
   const n = +b.dataset.add, ph = R.phases[R.i]; ph.sec += n; R.lastBeep = -1;
-  if (R.paused) R.left += n; else R.endAt += n * 1000; paintRun();
+  if (R.paused) R.left += n; else R.endAt += n * 1000; runSave(); paintRun();
 };
-$('rStop').onclick = () => { stopRing(); wakeLock(false); $('run').classList.remove('show', 'end'); R = null; };
+$('rStop').onclick = () => { stopRing(); wakeLock(false); $('run').classList.remove('show', 'end'); R = null; runSave(); };
+
+/* 앱을 껐다 켜거나 다른 앱에 다녀온 뒤: 저장된 진행 상태를 이어서 보여 준다 */
+try {
+  const o = JSON.parse(localStorage.getItem(RUNKEY));
+  if (o && Array.isArray(o.phases) && o.phases.length) {
+    const now = Date.now();
+    const finalEnd = o.paused ? Infinity : o.endAt + o.phases.slice(o.i + 1).reduce((a, p) => a + p.sec * 1000, 0);
+    const stale = o.done ? now - (o.doneAt || 0) > 3600e3 : now - finalEnd > 3600e3;   /* 1시간 넘게 지난 오래된 기록은 조용히 버린다 */
+    if (stale) { localStorage.removeItem(RUNKEY); }
+    else { R = o; $('run').classList.add('show'); if (!R.done) wakeLock(true); runTick(); }
+  }
+} catch (e) { R = null; }
+
+/* 다른 앱에 갔다 돌아오면 지금 시각으로 즉시 다시 계산 */
+function resumeCheck() {
+  if (document.visibilityState && document.visibilityState !== 'visible') return;
+  if (sw.run) { cancelAnimationFrame(swRaf); swPaint(); }
+  if (R) { unlock(); runTick(); }
+}
+document.addEventListener('visibilitychange', resumeCheck);
+window.addEventListener('pageshow', resumeCheck);
 
 /* ---------- 5. 기록·설정 ---------- */
 function paintSet() {
