@@ -256,6 +256,7 @@ a.btn{display:block;text-decoration:none;color:inherit}
     <div class="bells" id="bells"></div>
     <div class="setrow"><div class="tile tone-violet"><svg class="i" viewBox="0 0 24 24"><rect x="8" y="3" width="8" height="18" rx="2"/><path d="M4 8v8M20 8v8"/></svg></div><div class="tx"><b>진동</b><span class="sub">완료·구간 전환 시 진동</span></div><button class="sw" id="swVib" aria-label="진동"></button></div>
     <div class="setrow"><div class="tile tone-orange"><svg class="i" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg></div><div class="tx"><b>카운트다운 3초 시작</b><span class="sub">시작 후 3, 2, 1 예비 신호</span></div><button class="sw" id="swCd" aria-label="카운트다운"></button></div>
+    <div class="setrow"><div class="tile tone-green"><svg class="i" viewBox="0 0 24 24"><path d="M6 8a6 6 0 0 1 12 0c0 7 3 8 3 8H3s3-1 3-8M10 20a2 2 0 0 0 4 0"/></svg></div><div class="tx"><b>종료 알림창</b><span class="sub">앱을 벗어나 있을 때 알림창으로 알림</span></div><button class="sw" id="swNotify" aria-label="종료 알림창"></button></div>
   </div>
   <p class="sub" style="text-align:center;padding:4px 0 8px"><a href="privacy.html" style="color:inherit">개인정보처리방침</a></p>
 </main>
@@ -289,7 +290,7 @@ a.btn{display:block;text-decoration:none;color:inherit}
 import { unlock, beep, playBell, ring, stopRing, vib, wakeLock, esc } from './audio.js';
 const $ = id => document.getElementById(id);
 const KEY = 'multitimer.app.v1';
-let S = { sound: true, vib: true, cd: true, bell: 0, tmSec: 300, presets: [], hist: [], recent: [] };
+let S = { sound: true, vib: true, cd: true, notify: true, bell: 0, tmSec: 300, presets: [], hist: [], recent: [] };
 try { Object.assign(S, JSON.parse(localStorage.getItem(KEY)) || {}); } catch (e) {}
 const save = () => { try { localStorage.setItem(KEY, JSON.stringify(S)); } catch (e) {} };
 
@@ -359,10 +360,10 @@ function swPaint() {
 $('swGo').onclick = () => {
   if (sw.run) { sw.acc = swNow(); sw.run = false; cancelAnimationFrame(swRaf); wakeLock(false); }
   else { sw.base = Date.now(); sw.run = true; wakeLock(true); swPaint(); }
-  swSave(); $('swGo').textContent = sw.run ? '정지' : '계속'; $('swGo').className = 'cb go' + (sw.run ? ' going' : ''); $('swLap').disabled = !sw.run; swPaint();
+  swSave(); keepSync(); $('swGo').textContent = sw.run ? '정지' : '계속'; $('swGo').className = 'cb go' + (sw.run ? ' going' : ''); $('swLap').disabled = !sw.run; swPaint();
 };
 $('swLap').onclick = () => { const n = swNow(); sw.laps.unshift({ lap: n - sw.lastLap, total: n }); sw.lastLap = n; swSave(); renderLaps(); };
-$('swReset').onclick = () => { sw = { run: false, base: 0, acc: 0, laps: [], lastLap: 0 }; cancelAnimationFrame(swRaf); wakeLock(false); swSave(); $('swGo').textContent = '시작'; $('swGo').className = 'cb go'; $('swLap').disabled = true; renderLaps(); swPaint(); };
+$('swReset').onclick = () => { sw = { run: false, base: 0, acc: 0, laps: [], lastLap: 0 }; cancelAnimationFrame(swRaf); wakeLock(false); swSave(); keepSync(); $('swGo').textContent = '시작'; $('swGo').className = 'cb go'; $('swLap').disabled = true; renderLaps(); swPaint(); };
 function renderLaps() {
   const L = sw.laps;
   $('swLapsCard').hidden = $('swStat').hidden = !L.length;
@@ -479,6 +480,46 @@ $('fSave').onclick = () => {
   save(); renderPresets(); $('modal').classList.remove('show');
 };
 
+/* ---------- 앱 밖에서도 끝을 알리기 (최선의 노력) ----------
+   1) 아주 작은 소리를 반복 재생하고 미디어 알림을 띄워, 폰이 앱을 잠재우지 않게 한다
+   2) 끝났는데 앱이 뒤에 있으면 알림창(진동·알림음)으로도 알린다 */
+let keepEl = null;
+function keepWavUrl() {
+  const sr = 8000, n = sr, buf = new ArrayBuffer(44 + n * 2), v = new DataView(buf);
+  const w = (o, t) => [...t].forEach((c, i) => v.setUint8(o + i, c.charCodeAt(0)));
+  w(0, 'RIFF'); v.setUint32(4, 36 + n * 2, true); w(8, 'WAVE'); w(12, 'fmt '); v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 1, true);
+  v.setUint32(24, sr, true); v.setUint32(28, sr * 2, true); v.setUint16(32, 2, true); v.setUint16(34, 16, true); w(36, 'data'); v.setUint32(40, n * 2, true);
+  for (let i = 0; i < n; i++) v.setInt16(44 + i * 2, Math.round(Math.sin(2 * Math.PI * 30 * i / sr) * 70), true);   /* 30Hz, 매우 작은 소리: 스피커로는 들리지 않음 */
+  return URL.createObjectURL(new Blob([buf], { type: 'audio/wav' }));
+}
+function keepSync() {
+  const active = sw.run || (R && !R.done && !R.paused);
+  try {
+    if (active) {
+      if (!keepEl) { keepEl = new Audio(keepWavUrl()); keepEl.loop = true; }
+      if (keepEl.paused) keepEl.play().catch(() => {});
+      if ('mediaSession' in navigator) {
+        navigator.mediaSession.metadata = new MediaMetadata({ title: '멀티타이머', artist: R && !R.done ? R.name + ' 진행 중' : '스톱워치 실행 중', artwork: [{ src: 'icon-512.png', sizes: '512x512', type: 'image/png' }] });
+        navigator.mediaSession.playbackState = 'playing';
+      }
+    } else if (keepEl && !keepEl.paused) {
+      keepEl.pause();
+      if ('mediaSession' in navigator) { navigator.mediaSession.metadata = null; navigator.mediaSession.playbackState = 'none'; }
+    }
+  } catch (e) {}
+}
+setInterval(keepSync, 1000);
+function askNotify() {
+  try { if (S.notify && 'Notification' in window && Notification.permission === 'default') Notification.requestPermission(); } catch (e) {}
+}
+async function notifyEnd(name) {
+  try {
+    if (!S.notify || !('Notification' in window) || Notification.permission !== 'granted') return;
+    const reg = await navigator.serviceWorker.getRegistration();
+    if (reg) reg.showNotification('멀티타이머', { body: name + ' 끝났어요', icon: 'icon-192.png', badge: 'icon-192.png', vibrate: [400, 150, 400, 150, 400], tag: 'mt-end', renotify: true, requireInteraction: true });
+  } catch (e) {}
+}
+
 /* ---------- 실행 엔진 (타이머·프리셋 공용) ---------- */
 let R = null;
 const RUNKEY = 'multitimer.run.v1';
@@ -487,12 +528,12 @@ const ticker = new Worker(URL.createObjectURL(new Blob(['setInterval(()=>postMes
 ticker.onmessage = () => R && runTick();
 const CIRC = 2 * Math.PI * 54; $('rFg').style.strokeDasharray = CIRC;
 function openRun(name, phases, sets, src) {
-  unlock(); wakeLock(true);
+  unlock(); wakeLock(true); askNotify();
   const total = phases.reduce((a, b) => a + b.sec, 0);
   if (src) { S.recent = [{ ...src, total }, ...S.recent.filter(r => r.k !== src.k)].slice(0, 3); save(); renderRecent(); }
   if (S.cd) phases = [{ label: '준비', sec: 3, cycle: 0, pre: true }, ...phases];
   R = { name, phases, sets, i: 0, paused: false, done: false, left: 0, endAt: 0, lastBeep: -1, t0: Date.now() };
-  begin(0); $('run').classList.add('show'); runTick();
+  begin(0); $('run').classList.add('show'); runTick(); keepSync();
 }
 function begin(i, at) { R.i = i; R.endAt = (at || Date.now()) + R.phases[i].sec * 1000; R.lastBeep = -1; runSave(); }
 const leftSec = () => R.paused ? R.left : Math.max(0, (R.endAt - Date.now()) / 1000);
@@ -532,17 +573,18 @@ function paintRun() {
 }
 function finish() {
   R.late = Date.now() - R.endAt > 3000; R.done = true; R.doneAt = Date.now(); doRing();
+  if (document.visibilityState === 'hidden') notifyEnd(R.name);
   if (!R.counted) { R.counted = true; S.hist.unshift({ name: R.name, sec: R.phases.filter(p => !p.pre).reduce((a, p) => a + p.sec, 0), at: Date.now() }); S.hist = S.hist.slice(0, 300); save(); }
   runSave(); paintRun();
 }
-$('rPause').onclick = () => { if (R.paused) { R.endAt = Date.now() + R.left * 1000; R.paused = false; } else { R.left = leftSec(); R.paused = true; } runSave(); paintRun(); };
+$('rPause').onclick = () => { if (R.paused) { R.endAt = Date.now() + R.left * 1000; R.paused = false; } else { R.left = leftSec(); R.paused = true; } runSave(); paintRun(); keepSync(); };
 $('rSkip').onclick = () => { if (R.i + 1 < R.phases.length) begin(R.i + 1); else finish(); paintRun(); };
 $('rAdd').onclick = e => {
   const b = e.target.closest('[data-add]'); if (!b || !R || R.done) return;
   const n = +b.dataset.add, ph = R.phases[R.i]; ph.sec += n; R.lastBeep = -1;
   if (R.paused) R.left += n; else R.endAt += n * 1000; runSave(); paintRun();
 };
-$('rStop').onclick = () => { stopRing(); wakeLock(false); $('run').classList.remove('show', 'end'); R = null; runSave(); };
+$('rStop').onclick = () => { stopRing(); wakeLock(false); $('run').classList.remove('show', 'end'); R = null; runSave(); keepSync(); };
 
 /* 앱을 껐다 켜거나 다른 앱에 다녀온 뒤: 저장된 진행 상태를 이어서 보여 준다 */
 try {
@@ -568,9 +610,10 @@ window.addEventListener('pageshow', resumeCheck);
 /* ---------- 5. 기록·설정 ---------- */
 function paintSet() {
   paintAlarm(); $('hdrVib').classList.toggle('on', S.vib); $('bells').innerHTML = BELLN.map((n, i) => `<button class="chip ${i === S.bell ? 'on' : ''}" data-b="${i}">${i === S.bell ? '♪ ' : ''}${n}</button>`).join('');
-  $('swCd').classList.toggle('on', S.cd); $('swSound').classList.toggle('on', S.sound); $('swVib').classList.toggle('on', S.vib); 
+  $('swCd').classList.toggle('on', S.cd); $('swNotify').classList.toggle('on', S.notify); $('swSound').classList.toggle('on', S.sound); $('swVib').classList.toggle('on', S.vib); 
 }
 $('swCd').onclick = () => { S.cd = !S.cd; save(); paintSet(); };
+$('swNotify').onclick = () => { S.notify = !S.notify; save(); paintSet(); if (S.notify) askNotify(); };
 $('swSound').onclick = () => { S.sound = !S.sound; save(); paintSet(); };
 $('swVib').onclick = () => { S.vib = !S.vib; save(); paintSet(); };
 $('bells').onclick = e => { const b = e.target.closest('[data-b]'); if (!b) return; S.bell = +b.dataset.b; save(); paintSet(); unlock(); playBell(S.bell); };
