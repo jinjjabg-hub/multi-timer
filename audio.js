@@ -1,7 +1,11 @@
 // 소리·진동·화면 유지 공통 모듈
 let ac = null;
 export function unlock() {
-  try { ac = ac || new (window.AudioContext || window.webkitAudioContext)(); if (ac.state === 'suspended') ac.resume(); } catch (e) {}
+  try {
+    /* 사용자가 화면을 한 번도 누르기 전에는 만들지 않는다(브라우저가 막고 경고만 남김) */
+    if (!ac && navigator.userActivation && !navigator.userActivation.hasBeenActive) return;
+    ac = ac || new (window.AudioContext || window.webkitAudioContext)(); if (ac.state === 'suspended') ac.resume();
+  } catch (e) {}
 }
 function tone(t0, f, d, type, vol) {
   if (!ac) return;
